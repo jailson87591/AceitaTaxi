@@ -1,0 +1,182 @@
+name: Build APK V21
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Aceita Taxi V21
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v20.yml")
+          data = yaml.safe_load(p.read_text())
+
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
+
+          marker = "gradle -I fix.gradle assembleDebug"
+          pos = script.rfind(marker)
+          assert pos >= 0
+
+          script = script[:pos] + script[pos:].replace(
+              marker,"",1
+          )
+
+          Path("prepare-v21.sh").write_text(script)
+          PY
+
+          bash -e prepare-v21.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          base = Path("app/src/main/java/br/com/aceitataxi")
+          main = base / "MainActivity.kt"
+          service = base / "TaxiAccessibilityService.kt"
+
+          m = main.read_text()
+          s = service.read_text()
+
+          def patch(source,old,new):
+              assert source.count(old) == 1, old
+              return source.replace(old,new,1)
+
+          m = m.replace("V20","V21")
+
+          m = patch(
+              m,
+              'accept.text = "ACEITE BLOQUEADO PARA TESTE"',
+              'accept.text = "ACEITE AUTOMATICO"'
+          )
+
+          m = patch(
+              m,
+              'accept.isEnabled = false',
+              'accept.isEnabled = true'
+          )
+
+          m = m.replace(
+              "V21: BLOQUEIO EXCLUSIVO POR VALOR",
+              "V21: ACEITE COM BLOQUEIO POR VALOR"
+          )
+
+          s = patch(
+              s,
+              'private var pending = false',
+              '''
+              private var pending = false
+              private var reservedValue = ""
+              '''
+          )
+
+          s = patch(
+              s,
+              'lastSelected = key',
+              '''
+                                      lastSelected = key
+                                      reservedValue = rideKey(key)
+              '''
+          )
+
+          s = patch(
+              s,
+              'if(false && button != null &&',
+              'if(button != null &&'
+          )
+
+          s = patch(
+              s,
+              'registerAttempt(lastSelected))',
+              '''
+                                  reservedValue.isNotEmpty() &&
+                                  reservedValue == rideKey(lastSelected) &&
+                                  attempted(lastSelected) &&
+                                  v != null &&
+                                  java.math.BigDecimal.valueOf(v)
+                                      .movePointRight(2)
+                                      .setScale(
+                                          0,
+                                          java.math.RoundingMode.HALF_UP
+                                      )
+                                      .toPlainString() == reservedValue)'''
+          )
+
+          s = patch(
+              s,
+              'val sent = false',
+              '''
+                                  reservedValue = ""
+
+                                  val sent = button.performAction(
+                                      AccessibilityNodeInfo.ACTION_CLICK
+                                  )
+              '''
+          )
+
+          s = patch(
+              s,
+              'if(!clicked) pending = false',
+              '''
+                                      if(!clicked) {
+                                          pending = false
+                                          reservedValue = ""
+                                      }
+              '''
+          )
+
+          s = s.replace(
+              "ACEITE REAL BLOQUEADO PARA TESTE",
+              "ACEITE BLOQUEADO OU DESATIVADO"
+          )
+
+          s = patch(
+              s,
+              'if(!dialog && prefs.getBoolean("auto",false))',
+              '''
+                  if(!dialog &&
+                      prefs.getBoolean("auto",false) &&
+                      prefs.getBoolean("accept",false))
+              '''
+          )
+
+          assert "registerAttempt(key)" in s
+          assert "!attempted(t)" in s
+          assert "blocked_values" in s
+          assert "taxi20" in s
+          assert "reservedValue" in s
+          assert s.count("button.performAction(") == 1
+
+          main.write_text(m)
+          service.write_text(s)
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AceitaTaxi-V21
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
