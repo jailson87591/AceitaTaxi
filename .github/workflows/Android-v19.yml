@@ -1,0 +1,152 @@
+name: Build APK V19
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Aceita Taxi V19
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v18.yml")
+          data = yaml.safe_load(p.read_text())
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
+
+          marker = "gradle -I fix.gradle assembleDebug"
+          assert marker in script
+
+          pos = script.rfind(marker)
+          script = script[:pos] + script[pos:].replace(
+              marker, "", 1
+          )
+
+          Path("prepare-v19.sh").write_text(script)
+          PY
+
+          bash -e prepare-v19.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          base = Path("app/src/main/java/br/com/aceitataxi")
+          main = base / "MainActivity.kt"
+          service = base / "TaxiAccessibilityService.kt"
+
+          m = main.read_text()
+          s = service.read_text()
+
+          m = m.replace("V18","V19")
+
+          def patch(source,old,new):
+              assert source.count(old) == 1, old
+              return source.replace(old,new,1)
+
+          m = patch(
+              m,
+              'accept.text = "ACEITE AUTOMATICO"',
+              '''
+                  accept.text = "ACEITE BLOQUEADO PARA TESTE"
+                  accept.isEnabled = false
+              '''
+          )
+
+          m = m.replace(
+              "Aceite automatico opcional",
+              "V19: TESTE DE BLOQUEIO DE REPETIDAS"
+          )
+
+          m = m.replace(
+              'history.text = "LIMPAR HISTORICO DE CORRIDAS"',
+              '''
+                  history.text = "HISTORICO PROTEGIDO"
+                  history.isEnabled = false
+              '''
+          )
+
+          s = patch(
+              s,
+              'if(button != null &&',
+              'if(false && button != null &&'
+          )
+
+          s = patch(
+              s,
+              'if(key != lastSelected &&',
+              '''
+                          if(!attempted(key) &&
+                              key != lastSelected &&
+              '''
+          )
+
+          s = patch(
+              s,
+              'lastClick = now',
+              '''
+                                      if(!registerAttempt(key)) {
+                                          selectionStatus =
+                                              "REPETIDA OU FALHA NO HISTORICO"
+                                          break
+                                      }
+
+                                      lastClick = now
+              '''
+          )
+
+          s = patch(
+              s,
+              'val clicked = target.performAction(',
+              '''
+                                      val clicked = target.performAction(
+              '''
+          )
+
+          s = s.replace(
+              "SELECAO AUTOMATICA REALIZADA",
+              "SELECIONADA E REGISTRADA NO HISTORICO"
+          )
+
+          s = s.replace(
+              "ACEITE BLOQUEADO OU DESATIVADO",
+              "ACEITE REAL BLOQUEADO PARA TESTE"
+          )
+
+          s = s.replace(
+              "JA TENTADA - IGNORAR",
+              "REPETIDA - BLOQUEADA"
+          )
+
+          main.write_text(m)
+          service.write_text(s)
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AceitaTaxi-V19
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
