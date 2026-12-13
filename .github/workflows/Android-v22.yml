@@ -29,17 +29,21 @@ jobs:
 
           p = Path(".github/workflows/Android-v21.yml")
           data = yaml.safe_load(p.read_text())
-          script = next(s["run"] for s in data["jobs"]["build"]["steps"] if "run" in s)
+
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
 
           marker = "gradle -I fix.gradle assembleDebug"
           pos = script.rfind(marker)
           assert pos >= 0
 
-          script = script[:pos]
-          Path("prepare-v22.sh").write_text(script)
+          Path("prepare-nitro.sh").write_text(script[:pos])
           PY
 
-          bash -e prepare-v22.sh
+          bash -e prepare-nitro.sh
 
           cd appsrc
 
@@ -47,10 +51,9 @@ jobs:
           from pathlib import Path
           import re
 
-          root = Path("app/src/main")
-          manifest = root / "AndroidManifest.xml"
+          p = Path("app/src/main/AndroidManifest.xml")
+          text = p.read_text()
 
-          text = manifest.read_text()
           text, count = re.subn(
               r'(<application\b[^>]*?android:label=")[^"]*(")',
               r'\g<1>NITRO\2>',
@@ -60,29 +63,9 @@ jobs:
           )
 
           assert count == 1
-          manifest.write_text(text)
+          p.write_text(text)
 
-          for p in root.rglob("*.kt"):
-              if p.name == "MainActivity.kt":
-                  text = p.read_text()
-                  text = re.sub(
-                      r'(?i)aceita\s*t[aá]xi(?:\s+v\d+)?',
-                      'NITRO',
-                      text
-                  )
-                  text = text.replace("V21:", "NITRO:")
-                  text = text.replace(" V21", "")
-                  text = text.replace("V21", "")
-                  p.write_text(text)
-
-          for p in root.rglob("strings.xml"):
-              text = p.read_text()
-              text = re.sub(
-                  r'(?i)aceita\s*t[aá]xi(?:\s+v\d+)?',
-                  'NITRO',
-                  text
-              )
-              p.write_text(text)
+          print("Nome alterado para NITRO")
           PY
 
           gradle -I fix.gradle assembleDebug
