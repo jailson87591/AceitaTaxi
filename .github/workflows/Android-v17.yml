@@ -1,0 +1,186 @@
+name: Build APK V17
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Aceita Taxi V17
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v16.yml")
+          data = yaml.safe_load(p.read_text())
+          steps = data["jobs"]["build"]["steps"]
+          script = next(s["run"] for s in steps if "run" in s)
+
+          Path("prepare-v17.sh").write_text(
+              script.replace(
+                  "bash -e build-v16.sh",
+                  ""
+              )
+          )
+          PY
+
+          bash -e prepare-v17.sh
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("build-v16.sh")
+          script = p.read_text()
+
+          script = script.replace("V16","V17")
+          script = script.replace("taxi16","taxi17")
+
+          old = 'status = label("Aguardando conexao",18f)'
+
+          new = '''
+                  val accept = Switch(this)
+                  accept.text = "ACEITE AUTOMATICO"
+                  accept.setTextColor(Color.WHITE)
+                  accept.isChecked = false
+                  p.edit().putBoolean("accept",false).apply()
+                  layout.addView(accept)
+
+                  accept.setOnCheckedChangeListener { _, checked ->
+                      p.edit().putBoolean("accept",checked).apply()
+                  }
+
+                  status = label("Aguardando conexao",18f)
+          '''
+
+          assert old in script
+          script = script.replace(old,new)
+
+          script = script.replace(
+              "Modo teste: sem confirmar pelo SIM",
+              "Aceite automatico opcional"
+          )
+
+          old = 'private var lastClick = 0L'
+
+          new = '''
+              private var lastClick = 0L
+              private var pending = false
+              private var acceptStatus = "Nenhum aceite solicitado"
+          '''
+
+          assert old in script
+          script = script.replace(old,new)
+
+          old = 'lastSelected = key'
+
+          new = '''
+                                      lastSelected = key
+                                      pending = true
+          '''
+
+          assert old in script
+          script = script.replace(old,new)
+
+          old = 'selectionStatus = if(clicked)'
+
+          new = '''
+                                      if(!clicked) pending = false
+
+                                      selectionStatus = if(clicked)
+          '''
+
+          assert old in script
+          script = script.replace(old,new)
+
+          old = 'lastDialog = "\\n\\nULTIMA CONFIRMACAO:\\n"'
+
+          new = r'''
+                      val settings = getSharedPreferences("taxi17",0)
+
+                      val recentSelection =
+                          SystemClock.elapsedRealtime() - lastClick < 10000
+
+                      val sameRide =
+                          matches.size == 1 &&
+                          matches.first() == lastSelected
+
+                      val validFare =
+                          v != null && v > 0 && v >= minimum
+
+                      if(pending) {
+                          pending = false
+
+                          if(settings.getBoolean("auto",false) &&
+                              settings.getBoolean("accept",false) &&
+                              confirmed &&
+                              recentSelection &&
+                              sameRide &&
+                              validFare) {
+
+                              val buttons = nodes.filter {
+                                  it.text?.toString()?.trim()
+                                      ?.equals("SIM",true) == true &&
+                                  it.isVisibleToUser &&
+                                  it.isEnabled &&
+                                  it.isClickable
+                              }
+
+                              val button = buttons.singleOrNull()
+
+                              if(button != null) {
+                                  val sent = button.performAction(
+                                      AccessibilityNodeInfo.ACTION_CLICK
+                                  )
+
+                                  acceptStatus = if(sent) {
+                                      "CLIQUE SIM ENVIADO"
+                                  } else {
+                                      "FALHA NO CLIQUE SIM"
+                                  }
+                              } else {
+                                  acceptStatus = "BLOQUEADO: botao ambiguo"
+                              }
+
+                          } else {
+                              acceptStatus = "ACEITE BLOQUEADO OU DESATIVADO"
+                          }
+                      }
+
+                      lastDialog = "\n\nULTIMA CONFIRMACAO:\n"
+          '''
+
+          assert old in script
+          script = script.replace(old,new)
+
+          old = r'report(message + "\n\n" + selectionStatus + lastDialog)'
+
+          new = r'report(message + "\n\n" + selectionStatus + "\n" + acceptStatus + lastDialog)'
+
+          assert old in script
+          script = script.replace(old,new)
+
+          Path("build-v17.sh").write_text(script)
+          PY
+
+          bash -e build-v17.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AceitaTaxi-V17
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
