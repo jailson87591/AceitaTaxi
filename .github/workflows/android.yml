@@ -22,7 +22,15 @@ jobs:
         run: |
           unzip AceitaTaxi_Android_Prototype.zip -d appsrc
           cd appsrc
-          gradle assembleDebug
+          cat > fix.gradle <<'EOF'
+          allprojects {
+              tasks.withType(JavaCompile).configureEach {
+                  sourceCompatibility = '17'
+                  targetCompatibility = '17'
+              }
+          }
+          EOF
+          gradle -I fix.gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
