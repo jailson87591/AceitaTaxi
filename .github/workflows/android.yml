@@ -8,17 +8,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build Android APK
+      - name: Build Aceita Taxi
         run: |
           unzip AceitaTaxi_Android_Prototype.zip -d appsrc
           cd appsrc
@@ -38,71 +36,292 @@ jobs:
           root.set("{" + ns + "}notificationTimeout", "100")
           tree.write(p, encoding="utf-8", xml_declaration=True)
 
-          p = Path("app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt")
-          p.write_text(r'''
+          base = Path("app/src/main/java/br/com/aceitataxi")
+
+          (base / "MainActivity.kt").write_text(r'''
+          package br.com.aceitataxi
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.content.Intent
+          import android.provider.Settings
+          import android.graphics.Color
+          import android.widget.*
+          import android.text.InputType
+
+          class MainActivity : Activity() {
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var status: TextView
+              private lateinit var log: TextView
+              private val refresh = object : Runnable {
+                  override fun run() {
+                      val p = getSharedPreferences("taxi9", 0)
+                      status.text = "Servico: " + if (TaxiAccessibilityService.connected) "CONECTADO" else "DESCONECTADO"
+                      log.text = "Diagnostico:\n" +
+                          p.getString("status", "Aguardando conexao") +
+                          "\n\nEventos: " + p.getInt("events", 0) +
+                          "\nConfirmacoes enviadas: " + p.getInt("count", 0)
+                      handler.postDelayed(this, 1000)
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val p = getSharedPreferences("taxi9", 0)
+                  val layout = LinearLayout(this)
+                  layout.orientation = LinearLayout.VERTICAL
+                  layout.setPadding(32, 40, 32, 32)
+                  layout.setBackgroundColor(Color.rgb(18, 24, 32))
+
+                  fun label(s: String, size: Float): TextView {
+                      val t = TextView(this)
+                      t.text = s
+                      t.textSize = size
+                      t.setTextColor(Color.WHITE)
+                      t.setPadding(0, 16, 0, 16)
+                      layout.addView(t)
+                      return t
+                  }
+
+                  label("ACEITA TAXI 9", 28f)
+                  label("Valor minimo da corrida (R$)", 18f)
+
+                  val value = EditText(this)
+                  value.setTextColor(Color.WHITE)
+                  value.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                  value.setText(p.getString("minimum", "100.00"))
+                  layout.addView(value)
+
+                  val monitor = Switch(this)
+                  monitor.text = "Monitoramento"
+                  monitor.setTextColor(Color.WHITE)
+                  monitor.isChecked = p.getBoolean("monitor", true)
+                  layout.addView(monitor)
+
+                  val auto = Switch(this)
+                  auto.text = "Aceitacao automatica"
+                  auto.setTextColor(Color.WHITE)
+                  auto.isChecked = p.getBoolean("auto", false)
+                  layout.addView(auto)
+
+                  val save = Button(this)
+                  save.text = "SALVAR CONFIGURACAO"
+                  layout.addView(save)
+                  save.setOnClickListener {
+                      val v = value.text.toString().replace(',', '.').toDoubleOrNull()
+                      if (v == null || v <= 0 || !v.isFinite()) {
+                          Toast.makeText(this, "Valor invalido", Toast.LENGTH_LONG).show()
+                      } else {
+                          p.edit().putString("minimum", v.toString())
+                              .putBoolean("monitor", monitor.isChecked)
+                              .putBoolean("auto", auto.isChecked).apply()
+                          Toast.makeText(this, "Configuracao salva", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+
+                  val access = Button(this)
+                  access.text = "ABRIR ACESSIBILIDADE"
+                  layout.addView(access)
+                  access.setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+
+                  status = label("Servico: aguardando", 18f)
+                  log = label("Diagnostico", 16f)
+                  label("Teste somente com o carro estacionado.", 14f)
+
+                  val scroll = ScrollView(this)
+                  scroll.addView(layout)
+                  setContentView(scroll)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  handler.removeCallbacks(refresh)
+                  handler.post(refresh)
+              }
+
+              override fun onPause() {
+                  handler.removeCallbacks(refresh)
+                  super.onPause()
+              }
+          }
+          ''')
+
+          (base / "TaxiAccessibilityService.kt").write_text(r'''
           package br.com.aceitataxi
 
           import android.accessibilityservice.AccessibilityService
           import android.view.accessibility.AccessibilityEvent
           import android.view.accessibility.AccessibilityNodeInfo
-          import android.widget.Toast
+          import android.os.Handler
+          import android.os.Looper
 
           class TaxiAccessibilityService : AccessibilityService() {
 
-              private var last = 0L
+              companion object {
+                  @Volatile var connected = false
+              }
+
+              private val handler = Handler(Looper.getMainLooper())
+              private val prefs by lazy { getSharedPreferences("taxi9", 0) }
+              private var pending: String? = null
+              private var pendingAt = 0L
+              private var lastAction = 0L
+              private var lastConfirmed: String? = null
+              private val pattern = Regex("""(?i)Valor\s*est\.?\s*:?\s*(?:R[$]\s*)?(\d+(?:\.\d{3})*,\d{2}|\d+\.\d{2})""")
+
+              private val loop = object : Runnable {
+                  override fun run() {
+                      try {
+                          inspect()
+                      } catch (e: Exception) {
+                          report("Erro de leitura: " + e.javaClass.simpleName)
+                      }
+                      handler.postDelayed(this, 700)
+                  }
+              }
 
               override fun onServiceConnected() {
                   super.onServiceConnected()
-                  show("Aceita Taxi: servico conectado")
+                  connected = true
+                  report("Servico conectado. Abra o Taxi Digital.")
+                  handler.removeCallbacks(loop)
+                  handler.post(loop)
               }
 
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-                  if (event?.packageName?.toString() != "br.com.taxidigital") return
-
-                  val now = System.currentTimeMillis()
-                  if (now - last < 3000) return
-                  last = now
-
-                  val root = rootInActiveWindow
-
-                  if (root == null) {
-                      show("Evento recebido: tela indisponivel")
-                      return
-                  }
-
-                  if (root.packageName?.toString() != "br.com.taxidigital") return
-
-                  val texts = mutableListOf<String>()
-                  collect(root, texts)
-
-                  val all = texts.joinToString(" ")
-                  val values = Regex("""(?i)Valor\s*est\.?\s*:?\s*(?:R[$]\s*)?(\d+[,.]\d{2})""")
-                      .findAll(all)
-                      .map { it.groupValues[1] }
-                      .distinct()
-                      .toList()
-
-                  if (values.isEmpty()) {
-                      show("Taxi Digital conectado: ${texts.size} textos")
-                  } else {
-                      show("Valores detectados: " + values.joinToString(", "))
+                  if (event?.packageName?.toString() == "br.com.taxidigital") {
+                      prefs.edit().putInt("events", prefs.getInt("events", 0) + 1).apply()
                   }
               }
 
-              private fun collect(n: AccessibilityNodeInfo, out: MutableList<String>) {
-                  n.text?.toString()?.let { out.add(it) }
-                  n.contentDescription?.toString()?.let { out.add(it) }
+              private fun report(s: String) {
+                  prefs.edit().putString("status", s).apply()
+              }
 
+              private fun collect(n: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
+                  out.add(n)
                   for (i in 0 until n.childCount) {
                       n.getChild(i)?.let { collect(it, out) }
                   }
               }
 
-              private fun show(msg: String) {
-                  Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+              private fun text(n: AccessibilityNodeInfo): String {
+                  return n.text?.toString() ?: n.contentDescription?.toString() ?: ""
               }
 
-              override fun onInterrupt() {}
+              private fun values(s: String): List<Double> {
+                  return pattern.findAll(s).mapNotNull {
+                      val raw = it.groupValues[1]
+                      val normalized = if (raw.contains(',')) raw.replace(".", "").replace(',', '.') else raw
+                      normalized.toDoubleOrNull()
+                  }.toList()
+              }
+
+              private fun identity(s: String): String {
+                  return s.replace(Regex("\\s+"), " ").trim().lowercase()
+              }
+
+              private fun inspect() {
+                  if (!prefs.getBoolean("monitor", true)) {
+                      pending = null
+                      report("Monitoramento desligado")
+                      return
+                  }
+
+                  val root = rootInActiveWindow ?: return
+                  if (root.packageName?.toString() != "br.com.taxidigital") {
+                      pending = null
+                      return
+                  }
+
+                  val nodes = mutableListOf<AccessibilityNodeInfo>()
+                  collect(root, nodes)
+                  val all = nodes.joinToString(" ") { text(it) }
+                  val fares = values(all)
+                  val minimum = prefs.getString("minimum", "100.00")?.toDoubleOrNull() ?: 100.0
+                  val auto = prefs.getBoolean("auto", false)
+                  val now = android.os.SystemClock.elapsedRealtime()
+
+                  report("Taxi Digital identificado.\nElementos: ${nodes.size}\nValores: " +
+                      if (fares.isEmpty()) "Nenhum identificado" else fares.joinToString(", "))
+
+                  if (!auto) {
+                      pending = null
+                      return
+                  }
+
+                  val yes = nodes.filter {
+                      it.isVisibleToUser && it.isEnabled &&
+                      text(it).trim().equals("SIM", true)
+                  }
+
+                  if (all.contains("Confirma o aceite", true) || yes.isNotEmpty()) {
+                      val expected = pending ?: return
+                      if (now - pendingAt > 10000) {
+                          pending = null
+                          return
+                      }
+
+                      val confirmation = nodes.map { text(it) }.firstOrNull {
+                          it.contains("Confirma o aceite", true) &&
+                          values(it).size == 1
+                      } ?: return
+
+                      val fare = values(confirmation).single()
+                      if (fare >= minimum &&
+                          identity(confirmation).contains(expected) &&
+                          yes.size == 1 &&
+                          yes[0].isClickable &&
+                          now - lastAction > 700) {
+
+                          pending = null
+                          lastAction = now
+                          if (yes[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                              lastConfirmed = expected
+                              prefs.edit().putInt("count", prefs.getInt("count", 0) + 1).apply()
+                              report("Confirmacao enviada: R$ $fare")
+                          }
+                      }
+                      return
+                  }
+
+                  if (pending != null && now - pendingAt < 10000) return
+                  pending = null
+                  if (now - lastAction < 5000) return
+
+                  val candidate = nodes.firstOrNull {
+                      val s = text(it)
+                      val v = values(s)
+                      it.isVisibleToUser && it.isEnabled &&
+                      it.isClickable &&
+                      s.contains("PROGRAMADA", true) &&
+                      v.size == 1 && v[0] >= minimum &&
+                      identity(s) != lastConfirmed
+                  } ?: return
+
+                  val key = identity(text(candidate))
+                  if (candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                      pending = key
+                      pendingAt = now
+                      lastAction = now
+                      report("Corrida selecionada. Conferindo confirmacao.")
+                  }
+              }
+
+              override fun onInterrupt() {
+                  pending = null
+                  report("Servico interrompido")
+              }
+
+              override fun onDestroy() {
+                  connected = false
+                  handler.removeCallbacks(loop)
+                  super.onDestroy()
+              }
           }
           ''')
           PY
@@ -124,6 +343,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AceitaTaxi-Teste-Conexao
+          name: AceitaTaxi-V9
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
