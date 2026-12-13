@@ -1,0 +1,245 @@
+name: Build APK V12
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Aceita Taxi V12
+        run: |
+          unzip AceitaTaxi_Android_Prototype.zip -d appsrc
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+
+          p = Path("app/src/main/res/xml/accessibility_service_config.xml")
+          tree = ET.parse(p)
+          root = tree.getroot()
+          root.set("{" + ns + "}packageNames", "br.com.taxidigital")
+          root.set("{" + ns + "}accessibilityEventTypes", "typeAllMask")
+          root.set("{" + ns + "}canRetrieveWindowContent", "true")
+          root.set("{" + ns + "}notificationTimeout", "100")
+          tree.write(p, encoding="utf-8", xml_declaration=True)
+
+          base = Path("app/src/main/java/br/com/aceitataxi")
+
+          (base / "MainActivity.kt").write_text(r'''
+          package br.com.aceitataxi
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.content.Intent
+          import android.provider.Settings
+          import android.graphics.Color
+          import android.widget.*
+          import android.text.InputType
+
+          class MainActivity : Activity() {
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var status: TextView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val p = getSharedPreferences("taxi12",0)
+                  val layout = LinearLayout(this)
+                  layout.orientation = LinearLayout.VERTICAL
+                  layout.setPadding(32,48,32,32)
+                  layout.setBackgroundColor(Color.rgb(18,24,32))
+
+                  fun label(s: String, size: Float): TextView {
+                      val t = TextView(this)
+                      t.text = s
+                      t.textSize = size
+                      t.setTextColor(Color.WHITE)
+                      t.setPadding(0,16,0,16)
+                      layout.addView(t)
+                      return t
+                  }
+
+                  label("ACEITA TAXI V12",28f)
+                  label("Valor minimo da corrida (R$)",18f)
+
+                  val value = EditText(this)
+                  value.setTextColor(Color.WHITE)
+                  value.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                  value.setText(p.getString("minimum","100.00"))
+                  layout.addView(value)
+
+                  val save = Button(this)
+                  save.text = "SALVAR CONFIGURACAO"
+                  layout.addView(save)
+
+                  save.setOnClickListener {
+                      val v = value.text.toString().replace(',', '.').toBigDecimalOrNull()
+                      if (v != null && v.signum() > 0) {
+                          p.edit().putString("minimum",v.toPlainString()).apply()
+                          Toast.makeText(this,"Valor salvo",Toast.LENGTH_SHORT).show()
+                      } else {
+                          Toast.makeText(this,"Valor invalido",Toast.LENGTH_SHORT).show()
+                      }
+                  }
+
+                  val access = Button(this)
+                  access.text = "ABRIR ACESSIBILIDADE"
+                  layout.addView(access)
+
+                  access.setOnClickListener {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+
+                  status = label("Aguardando diagnostico",18f)
+                  label("PROG e QRV",18f)
+                  label("Modo teste: sem aceitar corridas",16f)
+
+                  val scroll = ScrollView(this)
+                  scroll.addView(layout)
+                  setContentView(scroll)
+              }
+
+              private val refresh = object : Runnable {
+                  override fun run() {
+                      val p = getSharedPreferences("taxi12",0)
+                      status.text = p.getString("diagnostic","Aguardando conexao")
+                      handler.postDelayed(this,1000)
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  handler.removeCallbacks(refresh)
+                  handler.post(refresh)
+              }
+
+              override fun onPause() {
+                  handler.removeCallbacks(refresh)
+                  super.onPause()
+              }
+          }
+          ''')
+
+          (base / "TaxiAccessibilityService.kt").write_text(r'''
+          package br.com.aceitataxi
+
+          import android.accessibilityservice.AccessibilityService
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import java.math.BigDecimal
+
+          class TaxiAccessibilityService : AccessibilityService() {
+
+              private fun report(s: String) {
+                  getSharedPreferences("taxi12",0)
+                      .edit().putString("diagnostic",s).apply()
+              }
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  report("Acessibilidade conectada. Aguardando Taxi Digital.")
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if (event?.packageName?.toString() != "br.com.taxidigital") return
+
+                  val root = rootInActiveWindow ?: return
+
+                  if (root.packageName?.toString() != "br.com.taxidigital") return
+
+                  val p = getSharedPreferences("taxi12",0)
+                  val minimum = p.getString("minimum","100.00")
+                      ?.toBigDecimalOrNull() ?: BigDecimal("100.00")
+
+                  val texts = mutableListOf<String>()
+                  collect(root,texts)
+
+                  val all = texts.joinToString(" ")
+
+                  val values = Regex("""(?i)Valor\s*est(?:imado)?\.?\s*:?\s*(?:R[$]\s*)?(\d+(?:\.\d{3})*[,.]\d{2})""")
+                      .findAll(all)
+                      .map { it.groupValues[1] }
+                      .distinct()
+                      .toList()
+
+                  if (values.isEmpty()) {
+                      report("Taxi Digital detectado. Aguardando valores.")
+                      return
+                  }
+
+                  val result = mutableListOf<String>()
+
+                  for (raw in values) {
+                      val normalized = if (raw.contains(",")) {
+                          raw.replace(".","").replace(",",".")
+                      } else {
+                          raw
+                      }
+
+                      val amount = normalized.toBigDecimalOrNull() ?: continue
+
+                      val decision = if (amount.signum() > 0 && amount >= minimum) {
+                          "ELEGIVEL"
+                      } else {
+                          "IGNORAR"
+                      }
+
+                      result.add("R$ $raw - $decision")
+                  }
+
+                  report("Valores detectados:\n\n" + result.joinToString("\n"))
+              }
+
+              private fun collect(n: AccessibilityNodeInfo, out: MutableList<String>) {
+                  n.text?.toString()?.let { out.add(it) }
+                  n.contentDescription?.toString()?.let { out.add(it) }
+
+                  for (i in 0 until n.childCount) {
+                      n.getChild(i)?.let { collect(it,out) }
+                  }
+              }
+
+              override fun onInterrupt() {
+                  report("Servico interrompido")
+              }
+          }
+          ''')
+          PY
+
+          cat > fix.gradle <<'EOF'
+          allprojects {
+              afterEvaluate {
+                  tasks.matching {
+                      it.name.startsWith('compile') &&
+                      it.name.endsWith('Kotlin')
+                  }.configureEach {
+                      kotlinOptions.jvmTarget = '1.8'
+                  }
+              }
+          }
+          EOF
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AceitaTaxi-V12
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
