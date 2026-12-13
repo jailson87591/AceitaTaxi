@@ -22,6 +22,31 @@ jobs:
         run: |
           unzip AceitaTaxi_Android_Prototype.zip -d appsrc
           cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app/src/main/res/xml/accessibility_service_config.xml")
+          s = p.read_text()
+          s = s.replace(
+              'android:canRetrieveWindowContent="true"',
+              'android:packageNames="br.com.taxidigital" android:canRetrieveWindowContent="true"'
+          )
+          p.write_text(s)
+
+          p = Path("app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt")
+          s = p.read_text()
+          s = s.replace(
+              'val p=getSharedPreferences',
+              'if(event?.packageName?.toString() != "br.com.taxidigital") return\n  val p=getSharedPreferences'
+          )
+          s = s.replace(
+              'val root=rootInActiveWindow ?: return',
+              'val root=rootInActiveWindow ?: return\n  if(root.packageName?.toString() != "br.com.taxidigital") return'
+          )
+          p.write_text(s)
+          PY
+
           cat > fix.gradle <<'EOF'
           allprojects {
               afterEvaluate {
@@ -38,5 +63,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AceitaTaxi
+          name: AceitaTaxi-Restrito
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
