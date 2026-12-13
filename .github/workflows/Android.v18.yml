@@ -1,0 +1,229 @@
+name: Build APK V18
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Aceita Taxi V18
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v17.yml")
+          data = yaml.safe_load(p.read_text())
+          steps = data["jobs"]["build"]["steps"]
+          script = next(s["run"] for s in steps if "run" in s)
+
+          assert "bash -e build-v17.sh" in script
+
+          script = script.replace(
+              "bash -e build-v17.sh", ""
+          )
+
+          Path("prepare-v18.sh").write_text(script)
+          PY
+
+          bash -e prepare-v18.sh
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("build-v17.sh")
+          script = p.read_text()
+
+          assert "gradle -I fix.gradle assembleDebug" in script
+
+          script = script.replace(
+              "gradle -I fix.gradle assembleDebug", ""
+          )
+
+          p.write_text(script)
+          PY
+
+          bash -e build-v17.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          base = Path("app/src/main/java/br/com/aceitataxi")
+
+          main = base / "MainActivity.kt"
+          service = base / "TaxiAccessibilityService.kt"
+
+          m = main.read_text()
+          s = service.read_text()
+
+          m = m.replace("V17","V18")
+          m = m.replace("taxi17","taxi18")
+          s = s.replace("taxi17","taxi18")
+
+          old = 'status = label("Aguardando conexao",18f)'
+
+          new = r'''
+                  val history = Button(this)
+                  history.text = "LIMPAR HISTORICO DE CORRIDAS"
+                  layout.addView(history)
+
+                  history.setOnClickListener {
+                      android.app.AlertDialog.Builder(this)
+                          .setTitle("Limpar historico?")
+                          .setMessage("Corridas antigas poderao ser tentadas novamente.")
+                          .setNegativeButton("CANCELAR",null)
+                          .setPositiveButton("LIMPAR") { _, _ ->
+                              p.edit()
+                                  .remove("attempted")
+                                  .putBoolean("auto",false)
+                                  .putBoolean("accept",false)
+                                  .commit()
+
+                              auto.isChecked = false
+                              accept.isChecked = false
+
+                              Toast.makeText(
+                                  this,
+                                  "Historico limpo",
+                                  Toast.LENGTH_SHORT
+                              ).show()
+                          }
+                          .show()
+                  }
+
+                  status = label("Aguardando conexao",18f)
+          '''
+
+          assert old in m
+          m = m.replace(old,new,1)
+
+          old = 'private var lastClick = 0L'
+
+          new = r'''
+              private fun rideKey(row: String): String {
+                  val stable = normalize(row)
+                      .replace(regex,"")
+                      .replace(Regex("""\s+""")," ")
+                      .trim()
+
+                  return java.security.MessageDigest
+                      .getInstance("SHA-256")
+                      .digest(stable.toByteArray(Charsets.UTF_8))
+                      .joinToString("") {
+                          "%02x".format(it.toInt() and 255)
+                      }
+              }
+
+              private fun attempted(row: String): Boolean {
+                  return getSharedPreferences("taxi18",0)
+                      .getStringSet("attempted",emptySet<String>())
+                      ?.contains(rideKey(row)) == true
+              }
+
+              private fun registerAttempt(row: String): Boolean {
+                  val p = getSharedPreferences("taxi18",0)
+                  val history = p.getStringSet(
+                      "attempted",emptySet<String>()
+                  )?.toMutableSet() ?: mutableSetOf<String>()
+
+                  if(!history.add(rideKey(row))) return false
+
+                  return p.edit()
+                      .putStringSet("attempted",history)
+                      .commit()
+              }
+
+              private var lastClick = 0L
+          '''
+
+          assert old in s
+          s = s.replace(old,new,1)
+
+          old = 'decision(amount(t)) == "ELEGIVEL" &&'
+
+          new = '''
+                          decision(amount(t)) == "ELEGIVEL" &&
+                          !attempted(t) &&
+          '''
+
+          assert old in s
+          s = s.replace(old,new,1)
+
+          old = 'if(button != null) {'
+
+          new = '''
+                              if(button != null &&
+                                  registerAttempt(lastSelected)) {
+          '''
+
+          assert old in s
+          s = s.replace(old,new,1)
+
+          old = '"BLOQUEADO: botao ambiguo"'
+
+          new = '"BLOQUEADO: corrida repetida, botao ambiguo ou falha no historico"'
+
+          assert old in s
+          s = s.replace(old,new,1)
+
+          old = '"Corrida ${index + 1}: $formatted - ${decision(v)}"'
+
+          new = r'''
+                      val state = if(attempted(row)) {
+                          "JA TENTADA - IGNORAR"
+                      } else {
+                          decision(v)
+                      }
+
+                      "Corrida ${index + 1}: $formatted - $state"
+          '''
+
+          assert old in s
+          s = s.replace(old,new,1)
+
+          old = 'report(message + "\\n\\n" + selectionStatus + "\\n" + acceptStatus + lastDialog)'
+
+          new = r'''
+                  val total = getSharedPreferences("taxi18",0)
+                      .getStringSet("attempted",emptySet<String>())
+                      ?.size ?: 0
+
+                  report(
+                      message +
+                      "\n\nHISTORICO: $total corridas tentadas" +
+                      "\n" + selectionStatus +
+                      "\n" + acceptStatus +
+                      lastDialog
+                  )
+          '''
+
+          assert old in s
+          s = s.replace(old,new,1)
+
+          main.write_text(m)
+          service.write_text(s)
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AceitaTaxi-V18
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
