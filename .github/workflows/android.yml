@@ -22,16 +22,19 @@ jobs:
         run: |
           unzip AceitaTaxi_Android_Prototype.zip -d appsrc
           cd appsrc
-          cat >> app/build.gradle.kts <<'EOF'
-
-          android {
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
+          cat > fix.gradle <<'EOF'
+          allprojects {
+              afterEvaluate {
+                  tasks.matching {
+                      it.name.startsWith('compile') &&
+                      it.name.endsWith('Kotlin')
+                  }.configureEach {
+                      kotlinOptions.jvmTarget = '1.8'
+                  }
               }
           }
           EOF
-          gradle assembleDebug --stacktrace
+          gradle -I fix.gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
