@@ -1,4 +1,4 @@
-name: Build NITRO
+name: Build Nitro R21
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build NITRO
+      - name: Build Nitro R21
         run: |
           python3 -m pip install PyYAML
 
@@ -51,27 +51,92 @@ jobs:
           from pathlib import Path
           import re
 
-          p = Path("app/src/main/AndroidManifest.xml")
-          text = p.read_text()
+          root = Path("app/src/main")
+
+          drawable = root / "res/drawable"
+          drawable.mkdir(parents=True, exist_ok=True)
+
+          icon = drawable / "nitro_icon.xml"
+
+          icon.write_text('''<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+
+              <path
+                  android:fillColor="#080D18"
+                  android:pathData="M23,0 H85 Q108,0 108,23 V85 Q108,108 85,108 H23 Q0,108 0,85 V23 Q0,0 23,0 Z"/>
+
+              <path
+                  android:fillColor="#008CFF"
+                  android:strokeColor="#45BFFF"
+                  android:strokeWidth="1.5"
+                  android:strokeLineJoin="round"
+                  android:pathData="M59,12 L23,60 H49 L40,96 L85,43 H60 L71,12 Z"/>
+
+          </vector>
+          ''')
+
+          manifest = root / "AndroidManifest.xml"
+          text = manifest.read_text()
+
+          def update_application(match):
+              tag = match.group(0)
+
+              for attr, value in [
+                  ("label", "Nitro R21"),
+                  ("icon", "@drawable/nitro_icon"),
+                  ("roundIcon", "@drawable/nitro_icon")
+              ]:
+                  pattern = r'\s+android:' + attr + r'="[^"]*"'
+                  replacement = ' android:' + attr + '="' + value + '"'
+
+                  if re.search(pattern, tag):
+                      tag = re.sub(pattern, replacement, tag)
+                  else:
+                      tag = tag[:-1] + replacement + ">"
+
+              return tag
 
           text, count = re.subn(
-              r'(<application\b[^>]*?android:label=")[^"]*(")',
-              r'\g<1>NITRO\2>',
+              r'<application\b[^>]*>',
+              update_application,
               text,
               count=1,
               flags=re.S
           )
 
           assert count == 1
-          p.write_text(text)
+          manifest.write_text(text)
 
-          print("Nome alterado para NITRO")
+          main = root / "java/br/com/aceitataxi/MainActivity.kt"
+
+          text = main.read_text()
+
+          old = '"ACEITA TAXI V21"'
+          assert text.count(old) == 1
+          text = text.replace(old, '"Nitro R21"', 1)
+
+          old = '"V21: ACEITE COM BLOQUEIO POR VALOR"'
+          assert text.count(old) == 1
+
+          text = text.replace(
+              old,
+              '"ACEITE COM BLOQUEIO POR VALOR"',
+              1
+          )
+
+          main.write_text(text)
+
+          print("Nitro R21 - Nome e icone atualizados")
           PY
 
           gradle -I fix.gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NITRO
+          name: Nitro-R21
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
