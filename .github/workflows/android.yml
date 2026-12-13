@@ -25,26 +25,64 @@ jobs:
 
           python3 - <<'PY'
           from pathlib import Path
-
           p = Path("app/src/main/res/xml/accessibility_service_config.xml")
           s = p.read_text()
-          s = s.replace(
-              'android:canRetrieveWindowContent="true"',
-              'android:packageNames="br.com.taxidigital" android:canRetrieveWindowContent="true"'
-          )
+          s = s.replace('android:canRetrieveWindowContent="true"', 'android:packageNames="br.com.taxidigital" android:canRetrieveWindowContent="true"')
+          s = s.replace('typeViewClicked', 'typeViewClicked|typeViewScrolled')
           p.write_text(s)
 
           p = Path("app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt")
-          s = p.read_text()
-          s = s.replace(
-              'val p=getSharedPreferences',
-              'if(event?.packageName?.toString() != "br.com.taxidigital") return\n  val p=getSharedPreferences'
-          )
-          s = s.replace(
-              'val root=rootInActiveWindow ?: return',
-              'val root=rootInActiveWindow ?: return\n  if(root.packageName?.toString() != "br.com.taxidigital") return'
-          )
-          p.write_text(s)
+          p.write_text(r'''
+          package br.com.aceitataxi
+
+          import android.accessibilityservice.AccessibilityService
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import android.widget.Toast
+
+          class TaxiAccessibilityService : AccessibilityService() {
+              private var last = 0L
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  if(event?.packageName?.toString() != "br.com.taxidigital") return
+                  val now = System.currentTimeMillis()
+                  if(now - last < 4000) return
+                  last = now
+
+                  val root = rootInActiveWindow
+                  if(root == null) {
+                      show("Diagnostico: tela indisponivel")
+                      return
+                  }
+                  if(root.packageName?.toString() != "br.com.taxidigital") return
+
+                  val texts = mutableListOf<String>()
+                  collect(root, texts)
+                  val all = texts.joinToString(" ")
+                  val values = Regex("""(?i)Valor\s*est\s*:?\s*(?:R[$]\s*)?(\d+[,.]\d{2})""").findAll(all).map { it.groupValues[1] }.distinct().toList()
+
+                  if(values.isEmpty()) {
+                      show("Diagnostico: ${texts.size} textos, nenhum valor")
+                  } else {
+                      show("Valores detectados: " + values.joinToString(", "))
+                  }
+              }
+
+              private fun show(msg: String) {
+                  Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+              }
+
+              private fun collect(n: AccessibilityNodeInfo, out: MutableList<String>) {
+                  n.text?.toString()?.let { out.add(it) }
+                  n.contentDescription?.toString()?.let { out.add(it) }
+                  for(i in 0 until n.childCount) {
+                      n.getChild(i)?.let { collect(it, out) }
+                  }
+              }
+
+              override fun onInterrupt() {}
+          }
+          ''')
           PY
 
           cat > fix.gradle <<'EOF'
@@ -59,9 +97,10 @@ jobs:
               }
           }
           EOF
+
           gradle -I fix.gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AceitaTaxi-Restrito
+          name: AceitaTaxi-Diagnostico
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
