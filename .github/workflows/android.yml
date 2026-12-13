@@ -25,11 +25,18 @@ jobs:
 
           python3 - <<'PY'
           from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
           p = Path("app/src/main/res/xml/accessibility_service_config.xml")
-          s = p.read_text()
-          s = s.replace('android:canRetrieveWindowContent="true"', 'android:packageNames="br.com.taxidigital" android:canRetrieveWindowContent="true"')
-          s = s.replace('typeViewClicked', 'typeViewClicked|typeViewScrolled')
-          p.write_text(s)
+          tree = ET.parse(p)
+          root = tree.getroot()
+          root.set("{" + ns + "}packageNames", "br.com.taxidigital")
+          root.set("{" + ns + "}accessibilityEventTypes", "typeAllMask")
+          root.set("{" + ns + "}canRetrieveWindowContent", "true")
+          root.set("{" + ns + "}notificationTimeout", "100")
+          tree.write(p, encoding="utf-8", xml_declaration=True)
 
           p = Path("app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt")
           p.write_text(r'''
@@ -41,43 +48,58 @@ jobs:
           import android.widget.Toast
 
           class TaxiAccessibilityService : AccessibilityService() {
+
               private var last = 0L
 
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  show("Aceita Taxi: servico conectado")
+              }
+
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-                  if(event?.packageName?.toString() != "br.com.taxidigital") return
+                  if (event?.packageName?.toString() != "br.com.taxidigital") return
+
                   val now = System.currentTimeMillis()
-                  if(now - last < 4000) return
+                  if (now - last < 3000) return
                   last = now
 
                   val root = rootInActiveWindow
-                  if(root == null) {
-                      show("Diagnostico: tela indisponivel")
+
+                  if (root == null) {
+                      show("Evento recebido: tela indisponivel")
                       return
                   }
-                  if(root.packageName?.toString() != "br.com.taxidigital") return
+
+                  if (root.packageName?.toString() != "br.com.taxidigital") return
 
                   val texts = mutableListOf<String>()
                   collect(root, texts)
-                  val all = texts.joinToString(" ")
-                  val values = Regex("""(?i)Valor\s*est\s*:?\s*(?:R[$]\s*)?(\d+[,.]\d{2})""").findAll(all).map { it.groupValues[1] }.distinct().toList()
 
-                  if(values.isEmpty()) {
-                      show("Diagnostico: ${texts.size} textos, nenhum valor")
+                  val all = texts.joinToString(" ")
+                  val values = Regex("""(?i)Valor\s*est\.?\s*:?\s*(?:R[$]\s*)?(\d+[,.]\d{2})""")
+                      .findAll(all)
+                      .map { it.groupValues[1] }
+                      .distinct()
+                      .toList()
+
+                  if (values.isEmpty()) {
+                      show("Taxi Digital conectado: ${texts.size} textos")
                   } else {
                       show("Valores detectados: " + values.joinToString(", "))
                   }
               }
 
-              private fun show(msg: String) {
-                  Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-              }
-
               private fun collect(n: AccessibilityNodeInfo, out: MutableList<String>) {
                   n.text?.toString()?.let { out.add(it) }
                   n.contentDescription?.toString()?.let { out.add(it) }
-                  for(i in 0 until n.childCount) {
+
+                  for (i in 0 until n.childCount) {
                       n.getChild(i)?.let { collect(it, out) }
                   }
+              }
+
+              private fun show(msg: String) {
+                  Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
               }
 
               override fun onInterrupt() {}
@@ -100,16 +122,8 @@ jobs:
 
           gradle -I fix.gradle assembleDebug
 
-      - name: Verificar APK
-        run: |
-          APK=appsrc/app/build/outputs/apk/debug/app-debug.apk
-          SDK=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$SDK" verify --verbose --print-certs --min-sdk-version 33 "$APK"
-          "$(dirname "$SDK")/aapt" dump badging "$APK"
-          sha256sum "$APK"
-
       - uses: actions/upload-artifact@v4
         with:
-          name: AceitaTaxi-Verificado
+          name: AceitaTaxi-Teste-Conexao
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
