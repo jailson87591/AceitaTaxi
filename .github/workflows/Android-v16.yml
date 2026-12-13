@@ -1,1 +1,184 @@
 
+name: Build APK V16
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Aceita Taxi V16
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v14.yml")
+          data = yaml.safe_load(p.read_text())
+
+          steps = data["jobs"]["build"]["steps"]
+          script = next(s["run"] for s in steps if "run" in s)
+
+          script = script.replace("V14", "V16")
+          script = script.replace("taxi14", "taxi16")
+
+          script = script.replace(
+              'status = label("Aguardando conexao",18f)',
+              '''
+                  val auto = Switch(this)
+                  auto.text = "SELECAO AUTOMATICA"
+                  auto.setTextColor(Color.WHITE)
+                  auto.isChecked = p.getBoolean("auto",false)
+                  layout.addView(auto)
+                  auto.setOnCheckedChangeListener { _, checked ->
+                      p.edit().putBoolean("auto",checked).apply()
+                  }
+
+                  status = label("Aguardando conexao",18f)
+              '''
+          )
+
+          script = script.replace(
+              "Modo teste: sem cliques automaticos",
+              "Modo teste: sem confirmar pelo SIM"
+          )
+
+          script = script.replace(
+              'private var lastDialog = ""',
+              '''
+              private var lastDialog = ""
+              private var lastClick = 0L
+              private var lastSelected = ""
+              private var selectionStatus = "Aguardando selecao"
+              '''
+          )
+
+          script = script.replace(
+              'if(confirmed) "OK" else "NAO CONFIRMADA"',
+              'if(confirmed) "OK - CORRIDA VALIDADA" else "BLOQUEADA - CORRIDA NAO VALIDADA"'
+          )
+
+          script = script.replace(
+              '"\\nDecisao: " + decision(v)',
+              '"\\nDecisao: " + decision(v) + "\\nAcao simulada: " + (if(confirmed && v != null && v > 0 && v >= minimum) "ACEITARIA" else "NAO ACEITARIA")'
+          )
+
+          script = script.replace(
+              'val result = lastRows.mapIndexed',
+              '''
+                  val prefs = getSharedPreferences("taxi16",0)
+
+                  if(!dialog && prefs.getBoolean("auto",false)) {
+
+                      val candidates = nodes.filter {
+                          val t = normalize(it.text?.toString()
+                              ?: it.contentDescription?.toString()
+                              ?: "")
+                          regex.findAll(t).count() == 1 &&
+                          t.substringBefore("valor est").length > 25 &&
+                          decision(amount(t)) == "ELEGIVEL" &&
+                          it.isVisibleToUser
+                      }
+
+                      val candidate = candidates.firstOrNull()
+
+                      if(candidate != null) {
+
+                          val key = normalize(
+                              candidate.text?.toString()
+                              ?: candidate.contentDescription?.toString()
+                              ?: ""
+                          )
+
+                          val now = SystemClock.elapsedRealtime()
+
+                          if(key != lastSelected &&
+                              now - lastClick > 10000) {
+
+                              var target: AccessibilityNodeInfo? = candidate
+                              var depth = 0
+
+                              while(target != null && depth < 6) {
+
+                                  if(target.isClickable &&
+                                      target.isEnabled &&
+                                      target.isVisibleToUser) {
+
+                                      val subtree = mutableListOf<AccessibilityNodeInfo>()
+                                      collect(target,subtree)
+
+                                      val fares = subtree.flatMap {
+                                          listOfNotNull(
+                                              it.text?.toString(),
+                                              it.contentDescription?.toString()
+                                          )
+                                      }.map { normalize(it) }
+                                       .distinct()
+                                       .filter { regex.containsMatchIn(it) }
+
+                                      if(fares.size != 1 ||
+                                          fares.first() != key) {
+                                          selectionStatus = "BLOQUEADA: alvo ambiguo"
+                                          break
+                                      }
+
+                                      lastClick = now
+                                      lastSelected = key
+
+                                      val clicked = target.performAction(
+                                          AccessibilityNodeInfo.ACTION_CLICK
+                                      )
+
+                                      selectionStatus = if(clicked) {
+                                          "SELECAO AUTOMATICA REALIZADA"
+                                      } else {
+                                          "FALHA NA SELECAO"
+                                      }
+
+                                      break
+                                  }
+
+                                  target = target.parent
+                                  depth++
+                              }
+
+                              if(target == null || depth >= 6) {
+                                  selectionStatus = "Alvo clicavel nao localizado"
+                              }
+                          }
+                      }
+                  }
+
+                  val result = lastRows.mapIndexed
+              '''
+          )
+
+          script = script.replace(
+              'report(message + lastDialog)',
+              'report(message + "\\n\\n" + selectionStatus + lastDialog)'
+          )
+
+          Path("build-v16.sh").write_text(script)
+          PY
+
+          bash -e build-v16.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AceitaTaxi-V16
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
