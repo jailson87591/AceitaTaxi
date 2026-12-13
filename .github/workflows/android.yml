@@ -347,7 +347,7 @@ jobs:
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-- name: Verificar APK
+      - name: Verificar APK
         run: |
           APK=appsrc/app/build/outputs/apk/debug/app-debug.apk
           BT=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
