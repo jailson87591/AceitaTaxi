@@ -46,7 +46,6 @@ jobs:
                   auto.setOnCheckedChangeListener { _, checked ->
                       p.edit().putBoolean("auto",checked).apply()
                   }
-
                   status = label("Aguardando conexao",18f)
               '''
           )
@@ -76,17 +75,20 @@ jobs:
               '"\\nDecisao: " + decision(v) + "\\nAcao simulada: " + (if(confirmed && v != null && v > 0 && v >= minimum) "ACEITARIA" else "NAO ACEITARIA")'
           )
 
-          script = script.replace(
-              'val result = lastRows.mapIndexed',
-              '''
+          old = 'val result = lastRows.mapIndexed { index, row ->'
+
+          new = '''
                   val prefs = getSharedPreferences("taxi16",0)
 
                   if(!dialog && prefs.getBoolean("auto",false)) {
 
                       val candidates = nodes.filter {
-                          val t = normalize(it.text?.toString()
+                          val t = normalize(
+                              it.text?.toString()
                               ?: it.contentDescription?.toString()
-                              ?: "")
+                              ?: ""
+                          )
+
                           regex.findAll(t).count() == 1 &&
                           t.substringBefore("valor est").length > 25 &&
                           decision(amount(t)) == "ELEGIVEL" &&
@@ -162,9 +164,11 @@ jobs:
                       }
                   }
 
-                  val result = lastRows.mapIndexed
-              '''
-          )
+                  val result: List<String> = lastRows.mapIndexed { index, row ->
+          '''
+
+          assert old in script, "Trecho original nao encontrado"
+          script = script.replace(old, new)
 
           script = script.replace(
               'report(message + lastDialog)',
