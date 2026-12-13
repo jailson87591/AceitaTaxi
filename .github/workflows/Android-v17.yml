@@ -31,11 +31,10 @@ jobs:
           steps = data["jobs"]["build"]["steps"]
           script = next(s["run"] for s in steps if "run" in s)
 
+          assert "bash -e build-v16.sh" in script
+
           Path("prepare-v17.sh").write_text(
-              script.replace(
-                  "bash -e build-v16.sh",
-                  ""
-              )
+              script.replace("bash -e build-v16.sh","")
           )
           PY
 
@@ -44,15 +43,18 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          p = Path("build-v16.sh")
-          script = p.read_text()
-
+          script = Path("build-v16.sh").read_text()
           script = script.replace("V16","V17")
           script = script.replace("taxi16","taxi17")
 
-          old = 'status = label("Aguardando conexao",18f)'
+          def patch(old,new):
+              global script
+              assert script.count(old) == 1, old
+              script = script.replace(old,new,1)
 
-          new = '''
+          patch(
+              'status = label("Aguardando conexao",18f)',
+              '''
                   val accept = Switch(this)
                   accept.text = "ACEITE AUTOMATICO"
                   accept.setTextColor(Color.WHITE)
@@ -65,51 +67,42 @@ jobs:
                   }
 
                   status = label("Aguardando conexao",18f)
-          '''
+              '''
+          )
 
-          assert old in script
-          script = script.replace(old,new)
-
-          script = script.replace(
+          patch(
               "Modo teste: sem confirmar pelo SIM",
               "Aceite automatico opcional"
           )
 
-          old = 'private var lastClick = 0L'
-
-          new = '''
+          patch(
+              'private var lastClick = 0L',
+              '''
               private var lastClick = 0L
               private var pending = false
               private var acceptStatus = "Nenhum aceite solicitado"
-          '''
+              '''
+          )
 
-          assert old in script
-          script = script.replace(old,new)
-
-          old = 'lastSelected = key'
-
-          new = '''
+          patch(
+              'lastSelected = key',
+              '''
                                       lastSelected = key
                                       pending = true
-          '''
+              '''
+          )
 
-          assert old in script
-          script = script.replace(old,new)
-
-          old = 'selectionStatus = if(clicked)'
-
-          new = '''
+          patch(
+              'selectionStatus = if(clicked)',
+              '''
                                       if(!clicked) pending = false
-
                                       selectionStatus = if(clicked)
-          '''
+              '''
+          )
 
-          assert old in script
-          script = script.replace(old,new)
+          marker = r'lastDialog = "\n\nULTIMA CONFIRMACAO:\n"'
 
-          old = 'lastDialog = "\\n\\nULTIMA CONFIRMACAO:\\n"'
-
-          new = r'''
+          addition = '''
                       val settings = getSharedPreferences("taxi17",0)
 
                       val recentSelection =
@@ -161,18 +154,14 @@ jobs:
                           }
                       }
 
-                      lastDialog = "\n\nULTIMA CONFIRMACAO:\n"
           '''
 
-          assert old in script
-          script = script.replace(old,new)
+          patch(marker, addition + marker)
 
-          old = r'report(message + "\n\n" + selectionStatus + lastDialog)'
-
-          new = r'report(message + "\n\n" + selectionStatus + "\n" + acceptStatus + lastDialog)'
-
-          assert old in script
-          script = script.replace(old,new)
+          patch(
+              r'report(message + "\n\n" + selectionStatus + lastDialog)',
+              r'report(message + "\n\n" + selectionStatus + "\n" + acceptStatus + lastDialog)'
+          )
 
           Path("build-v17.sh").write_text(script)
           PY
