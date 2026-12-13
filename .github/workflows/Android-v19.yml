@@ -28,6 +28,7 @@ jobs:
 
           p = Path(".github/workflows/Android-v18.yml")
           data = yaml.safe_load(p.read_text())
+
           script = next(
               s["run"]
               for s in data["jobs"]["build"]["steps"]
@@ -87,6 +88,15 @@ jobs:
               '''
           )
 
+          start = s.index("val sent = button.performAction(")
+          end = s.index(")",start)
+
+          s = (
+              s[:start] +
+              "val sent = false" +
+              s[end+1:]
+          )
+
           s = patch(
               s,
               'if(button != null &&',
@@ -113,14 +123,6 @@ jobs:
                                       }
 
                                       lastClick = now
-              '''
-          )
-
-          s = patch(
-              s,
-              'val clicked = target.performAction(',
-              '''
-                                      val clicked = target.performAction(
               '''
           )
 
