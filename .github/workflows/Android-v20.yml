@@ -1,0 +1,176 @@
+name: Build APK V20
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Aceita Taxi V20
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v19.yml")
+          data = yaml.safe_load(p.read_text())
+
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
+
+          marker = "gradle -I fix.gradle assembleDebug"
+          pos = script.rfind(marker)
+          assert pos >= 0
+
+          script = script[:pos] + script[pos:].replace(
+              marker,"",1
+          )
+
+          Path("prepare-v20.sh").write_text(script)
+          PY
+
+          bash -e prepare-v20.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          base = Path("app/src/main/java/br/com/aceitataxi")
+
+          main = base / "MainActivity.kt"
+          service = base / "TaxiAccessibilityService.kt"
+
+          m = main.read_text()
+          s = service.read_text()
+
+          m = m.replace("V19","V20")
+          m = m.replace("taxi18","taxi20")
+          s = s.replace("taxi18","taxi20")
+
+          start = s.index("private fun rideKey(")
+          end = s.index("private var lastClick",start)
+
+          replacement = r'''
+              private fun rideKey(row: String): String {
+                  val value = amount(row) ?: return ""
+                  if(!value.isFinite() || value <= 0) return ""
+
+                  return java.math.BigDecimal.valueOf(value)
+                      .movePointRight(2)
+                      .setScale(
+                          0,
+                          java.math.RoundingMode.HALF_UP
+                      )
+                      .toPlainString()
+              }
+
+              private fun attempted(row: String): Boolean {
+                  val key = rideKey(row)
+
+                  if(key.isEmpty()) return true
+
+                  val prefs = getSharedPreferences("taxi20",0)
+
+                  return prefs.getStringSet(
+                      "blocked_values",
+                      emptySet<String>()
+                  )?.contains(key) == true
+              }
+
+              @Synchronized
+              private fun registerAttempt(row: String): Boolean {
+                  val key = rideKey(row)
+
+                  if(key.isEmpty()) return false
+
+                  val prefs = getSharedPreferences("taxi20",0)
+
+                  val history = prefs.getStringSet(
+                      "blocked_values",
+                      emptySet<String>()
+                  )?.toMutableSet() ?: mutableSetOf<String>()
+
+                  if(!history.add(key)) return false
+
+                  return prefs.edit()
+                      .putStringSet("blocked_values",history)
+                      .commit()
+              }
+
+          '''
+
+          s = s[:start] + replacement + s[end:]
+
+          s = s.replace(
+              '"attempted"',
+              '"blocked_values"'
+          )
+
+          m = m.replace(
+              '"attempted"',
+              '"blocked_values"'
+          )
+
+          s = s.replace(
+              "REPETIDA - BLOQUEADA",
+              "VALOR REPETIDO - BLOQUEADO"
+          )
+
+          s = s.replace(
+              "REPETIDA OU FALHA NO HISTORICO",
+              "VALOR BLOQUEADO OU FALHA NO HISTORICO"
+          )
+
+          s = s.replace(
+              "corridas tentadas",
+              "valores bloqueados"
+          )
+
+          s = s.replace(
+              "SELECIONADA E REGISTRADA NO HISTORICO",
+              "VALOR REGISTRADO NO HISTORICO"
+          )
+
+          m = m.replace(
+              "V20: TESTE DE BLOQUEIO DE REPETIDAS",
+              "V20: BLOQUEIO EXCLUSIVO POR VALOR"
+          )
+
+          m = m.replace(
+              "HISTORICO PROTEGIDO",
+              "HISTORICO DE VALORES PROTEGIDO"
+          )
+
+          assert "registerAttempt(key)" in s
+          assert "!attempted(t)" in s
+          assert "button.performAction" not in s
+
+          main.write_text(m)
+          service.write_text(s)
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AceitaTaxi-V20
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
