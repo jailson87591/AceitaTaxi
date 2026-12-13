@@ -100,7 +100,16 @@ jobs:
 
           gradle -I fix.gradle assembleDebug
 
+      - name: Verificar APK
+        run: |
+          APK=appsrc/app/build/outputs/apk/debug/app-debug.apk
+          SDK=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$SDK" verify --verbose --print-certs --min-sdk-version 33 "$APK"
+          "$(dirname "$SDK")/aapt" dump badging "$APK"
+          sha256sum "$APK"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: AceitaTaxi-Diagnostico
+          name: AceitaTaxi-Verificado
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
