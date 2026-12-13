@@ -346,3 +346,13 @@ jobs:
           name: AceitaTaxi-V9
           path: appsrc/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+- name: Verificar APK
+        run: |
+          APK=appsrc/app/build/outputs/apk/debug/app-debug.apk
+          BT=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          unzip -t "$APK"
+          "$BT" verify --verbose --print-certs "$APK"
+          "$(dirname "$BT")/aapt" dump badging "$APK"
+          "$(dirname "$BT")/aapt" dump permissions "$APK"
+          sha256sum "$APK"
