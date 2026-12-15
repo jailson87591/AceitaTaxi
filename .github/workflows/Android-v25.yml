@@ -1,0 +1,138 @@
+name: Build Nitro R21 V25
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Nitro R21 V25
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v24.yml")
+          data = yaml.safe_load(p.read_text())
+
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
+
+          marker = "gradle -I fix.gradle assembleDebug"
+          pos = script.rfind(marker)
+          assert pos >= 0
+
+          Path("prepare-v25.sh").write_text(script[:pos])
+          PY
+
+          bash -e prepare-v25.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+
+          config = Path(
+              "app/src/main/res/xml/accessibility_service_config.xml"
+          )
+
+          tree = ET.parse(config)
+          root = tree.getroot()
+
+          root.set(
+              "{" + ns + "}notificationTimeout",
+              "0"
+          )
+
+          tree.write(
+              config,
+              encoding="utf-8",
+              xml_declaration=True
+          )
+
+          service = Path(
+              "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          s = service.read_text()
+
+          def patch(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new, 1)
+
+          patch(
+              "now - lastClick > 1000",
+              "now - lastClick > 200"
+          )
+
+          patch(
+              'private fun report(s: String) {',
+              '''
+              private var lastReport = ""
+
+              private fun report(s: String) {
+                  if(s == lastReport) return
+                  lastReport = s
+              '''
+          )
+
+          patch(
+              'private fun normalize(s: String): String {',
+              r'''
+              private val spaces = Regex("""\s+""")
+
+              private fun normalize(s: String): String {
+              '''
+          )
+
+          patch(
+              r'.replace(Regex("""\s+""")," ").trim()',
+              '.replace(spaces," ").trim()'
+          )
+
+          assert "blocked_values" in s
+          assert "registerAttempt(key)" in s
+          assert "!attempted(t)" in s
+          assert "reservedValue" in s
+          assert "!pending" in s
+
+          service.write_text(s)
+
+          print("Nitro R21 V25")
+          print("Notificacao sem atraso configurado")
+          print("Intervalo de selecao: 200 ms")
+          print("Normalizacao otimizada")
+          print("Relatorios duplicados eliminados")
+          print("Protecoes preservadas")
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitro-R21-V25
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
