@@ -1,0 +1,179 @@
+name: Build Nitro R21 V26
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Nitro R21 V26
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v25.yml")
+          data = yaml.safe_load(p.read_text())
+
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
+
+          marker = "gradle -I fix.gradle assembleDebug"
+          pos = script.rfind(marker)
+          assert pos >= 0
+
+          Path("prepare-v26.sh").write_text(script[:pos])
+          PY
+
+          bash -e prepare-v26.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          service = Path(
+              "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          s = service.read_text()
+
+          def patch(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new, 1)
+
+          patch(
+              'private var lastDialog = ""',
+              '''
+              private var lastDialog = ""
+              private var voice: android.speech.tts.TextToSpeech? = null
+              private var voiceReady = false
+
+              private fun speakAccepted() {
+                  if(!voiceReady) return
+
+                  voice?.speak(
+                      "Corrida aceita",
+                      android.speech.tts.TextToSpeech.QUEUE_FLUSH,
+                      null,
+                      "nitro_aceite"
+                  )
+              }
+
+              override fun onDestroy() {
+                  voiceReady = false
+                  voice?.stop()
+                  voice?.shutdown()
+                  voice = null
+                  super.onDestroy()
+              }
+              '''
+          )
+
+          patch(
+              'super.onServiceConnected()',
+              '''
+                  super.onServiceConnected()
+
+                  voiceReady = false
+                  voice?.shutdown()
+
+                  voice = android.speech.tts.TextToSpeech(this) { result ->
+                      if(result == android.speech.tts.TextToSpeech.SUCCESS) {
+                          val language = voice?.setLanguage(
+                              java.util.Locale("pt","BR")
+                          ) ?: -2
+
+                          voiceReady = language >= 0
+
+                          voice?.setSpeechRate(1.0f)
+
+                          voice?.setAudioAttributes(
+                              android.media.AudioAttributes.Builder()
+                                  .setUsage(
+                                      android.media.AudioAttributes.USAGE_NOTIFICATION
+                                  )
+                                  .setContentType(
+                                      android.media.AudioAttributes.CONTENT_TYPE_SPEECH
+                                  )
+                                  .build()
+                          )
+                      }
+                  }
+              '''
+          )
+
+          patch(
+              'acceptStatus = if(sent) {',
+              '''
+                                  if(sent) {
+                                      speakAccepted()
+                                  }
+
+                                  acceptStatus = if(sent) {
+              '''
+          )
+
+          service.write_text(s)
+
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+
+          manifest = Path("app/src/main/AndroidManifest.xml")
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+
+          queries = root.find("queries")
+
+          if queries is None:
+              queries = ET.Element("queries")
+              root.insert(0, queries)
+
+          action = ET.SubElement(
+              ET.SubElement(queries, "intent"),
+              "action"
+          )
+
+          action.set(
+              "{" + ns + "}name",
+              "android.intent.action.TTS_SERVICE"
+          )
+
+          tree.write(
+              manifest,
+              encoding="utf-8",
+              xml_declaration=True
+          )
+
+          print("Nitro R21 V26")
+          print("Aviso de voz adicionado")
+          print("Velocidade da V25 preservada")
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitro-R21-V26
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
