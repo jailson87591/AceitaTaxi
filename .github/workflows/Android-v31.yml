@@ -1,0 +1,125 @@
+name: Build Nitro R21 V31 TURBO
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Nitro R21 V31 TURBO
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v30.yml")
+          assert p.exists(), "Arquivo V30 nao encontrado"
+
+          data = yaml.safe_load(p.read_text())
+
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
+
+          marker = "gradle -I fix.gradle assembleDebug"
+          pos = script.rfind(marker)
+
+          assert pos >= 0, "Comando Gradle nao encontrado"
+
+          Path("prepare-v31.sh").write_text(script[:pos])
+          PY
+
+          bash -e prepare-v31.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          service = Path(
+              "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          s = service.read_text()
+
+          pattern = r'now\s*-\s*lastClick\s*>\s*(\d+)'
+
+          matches = list(re.finditer(pattern, s))
+
+          assert len(matches) == 1, (
+              "Intervalo de selecao nao identificado"
+          )
+
+          old = int(matches[0].group(1))
+          interval = min(old, 50)
+
+          s = re.sub(
+              pattern,
+              f"now - lastClick > {interval}",
+              s,
+              count=1
+          )
+
+          assert "blocked_values" in s
+          assert "registerAttempt(key)" in s
+          assert "!attempted(t)" in s
+          assert "reservedValue" in s
+          assert "!pending" in s
+
+          service.write_text(s)
+
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+
+          config = Path(
+              "app/src/main/res/xml/accessibility_service_config.xml"
+          )
+
+          tree = ET.parse(config)
+
+          tree.getroot().set(
+              "{" + ns + "}notificationTimeout",
+              "0"
+          )
+
+          tree.write(
+              config,
+              encoding="utf-8",
+              xml_declaration=True
+          )
+
+          print("NITRO R21 V31 TURBO")
+          print(f"Intervalo anterior: {old} ms")
+          print(f"Novo intervalo: {interval} ms")
+          print("Notificacao: 0 ms")
+          print("Filtros preservados")
+          print("Historico preservado")
+          print("Protecoes preservadas")
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitro-R21-V31-TURBO
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
