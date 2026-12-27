@@ -1,0 +1,321 @@
+name: Build Nitro R21 V34 ULTRA SIRENE
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Preparar codigo V30
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v30.yml")
+
+          assert p.exists(), "V30 nao encontrada"
+
+          data = yaml.safe_load(p.read_text())
+
+          job = data["jobs"]["extract"]
+
+          scripts = [
+              step["run"]
+              for step in job["steps"]
+              if "run" in step
+          ]
+
+          assert scripts, "Script de extracao ausente"
+
+          Path("prepare-v34.sh").write_text(
+              "\n".join(scripts) + "\n"
+          )
+
+          print("Preparacao recuperada")
+          PY
+
+          bash -n prepare-v34.sh
+          bash -e prepare-v34.sh
+
+      - name: Otimizar velocidade e adicionar sirene
+        run: |
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import math
+          import wave
+          import struct
+          import re
+          import xml.etree.ElementTree as ET
+
+          service = Path(
+              "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          assert service.exists(), "Servico nao encontrado"
+
+          s = service.read_text()
+
+          # OTIMIZACAO DE VELOCIDADE
+
+          speed_pattern = (
+              r'now\s*-\s*lastClick\s*>\s*(\d+)'
+          )
+
+          matches = list(
+              re.finditer(speed_pattern, s)
+          )
+
+          assert len(matches) == 1, (
+              "Intervalo nao identificado"
+          )
+
+          s = re.sub(
+              speed_pattern,
+              "now - lastClick > 0",
+              s,
+              count=1
+          )
+
+          # NOTIFICACAO SEM ATRASO
+
+          ns = "http://schemas.android.com/apk/res/android"
+
+          ET.register_namespace("android", ns)
+
+          config = Path(
+              "app/src/main/res/xml/accessibility_service_config.xml"
+          )
+
+          tree = ET.parse(config)
+
+          tree.getroot().set(
+              "{" + ns + "}notificationTimeout",
+              "0"
+          )
+
+          tree.write(
+              config,
+              encoding="utf-8",
+              xml_declaration=True
+          )
+
+          # CRIAR AUDIO DA SIRENE
+
+          raw = Path("app/src/main/res/raw")
+          raw.mkdir(parents=True, exist_ok=True)
+
+          rate = 22050
+          duration = 3
+          phase = 0.0
+          audio = bytearray()
+
+          for i in range(rate * duration):
+              t = i / rate
+
+              freq = 1100 + 500 * math.sin(
+                  2 * math.pi * 2.5 * t
+              )
+
+              phase += 2 * math.pi * freq / rate
+
+              sample = int(
+                  29000 * math.sin(phase)
+              )
+
+              audio.extend(
+                  struct.pack("<h", sample)
+              )
+
+          with wave.open(
+              str(raw / "sirene_aceite.wav"), "wb"
+          ) as w:
+              w.setnchannels(1)
+              w.setsampwidth(2)
+              w.setframerate(rate)
+              w.writeframes(audio)
+
+          # ADICIONAR REPRODUTOR
+
+          marker = "private fun report(s: String) {"
+
+          assert s.count(marker) == 1, (
+              "Funcao report nao localizada"
+          )
+
+          siren = '''
+              private var nitroSirenPlayer:
+                  android.media.MediaPlayer? = null
+
+              private val nitroSirenHandler =
+                  android.os.Handler(
+                      android.os.Looper.getMainLooper()
+                  )
+
+              private fun tocarSireneNitro() {
+                  nitroSirenHandler.post {
+                      try {
+                          nitroSirenPlayer?.release()
+                          nitroSirenPlayer = null
+
+                          val player =
+                              android.media.MediaPlayer()
+
+                          nitroSirenPlayer = player
+
+                          player.setAudioAttributes(
+                              android.media.AudioAttributes.Builder()
+                                  .setUsage(
+                                      android.media.AudioAttributes.USAGE_ALARM
+                                  )
+                                  .setContentType(
+                                      android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION
+                                  )
+                                  .build()
+                          )
+
+                          resources.openRawResourceFd(
+                              R.raw.sirene_aceite
+                          ).use {
+                              player.setDataSource(
+                                  it.fileDescriptor,
+                                  it.startOffset,
+                                  it.length
+                              )
+                          }
+
+                          player.setVolume(
+                              1.0f,
+                              1.0f
+                          )
+
+                          player.setOnPreparedListener {
+                              if (nitroSirenPlayer === it) {
+                                  it.start()
+                              }
+                          }
+
+                          player.setOnCompletionListener {
+                              if (nitroSirenPlayer === it) {
+                                  nitroSirenPlayer = null
+                              }
+
+                              it.release()
+                          }
+
+                          player.setOnErrorListener { mp, _, _ ->
+                              if (nitroSirenPlayer === mp) {
+                                  nitroSirenPlayer = null
+                              }
+
+                              mp.release()
+                              true
+                          }
+
+                          player.prepareAsync()
+
+                      } catch (e: Exception) {
+                          nitroSirenPlayer?.release()
+                          nitroSirenPlayer = null
+
+                          android.util.Log.e(
+                              "NitroSirene",
+                              "Erro ao reproduzir sirene",
+                              e
+                          )
+                      }
+                  }
+              }
+
+          '''
+
+          s = s.replace(
+              marker,
+              siren + marker,
+              1
+          )
+
+          # DISPARAR SIRENE APOS ACEITE
+
+          pattern = (
+              r'val\s+sent\s*=\s*'
+              r'button\.performAction\s*\(\s*'
+              r'AccessibilityNodeInfo\.ACTION_CLICK\s*\)'
+          )
+
+          matches = list(
+              re.finditer(pattern, s)
+          )
+
+          assert len(matches) == 1, (
+              "Ponto de aceite nao identificado"
+          )
+
+          s = re.sub(
+              pattern,
+              lambda m: m.group(0) +
+              "\n                    if (sent) {\n"
+              "                        tocarSireneNitro()\n"
+              "                    }\n",
+              s,
+              count=1
+          )
+
+          # VERIFICAR PROTECOES
+
+          protections = [
+              "blocked_values",
+              "registerAttempt(key)",
+              "!attempted(t)",
+              "reservedValue",
+              "!pending",
+              "now - lastClick > 0"
+          ]
+
+          for protection in protections:
+              assert protection in s, (
+                  "Protecao ausente: " + protection
+              )
+
+          service.write_text(s)
+
+          print("==============================")
+          print("NITRO R21 V34 ULTRA SIRENE")
+          print("Intervalo configurado: 0 ms")
+          print("Notificacao: 0 ms")
+          print("Sirene: 3 segundos")
+          print("Volume do reprodutor: 100%")
+          print("Audio assincrono")
+          print("Filtros verificados")
+          print("Historico verificado")
+          print("Protecoes verificadas")
+          print("==============================")
+          PY
+
+      - name: Compilar APK V34 ULTRA
+        run: |
+          cd appsrc
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitro-R21-V34-ULTRA-SIRENE
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
