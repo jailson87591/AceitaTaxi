@@ -1,0 +1,190 @@
+name: Build Nitro R21 V26
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Nitro R21 V26
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v25.yml")
+          data = yaml.safe_load(p.read_text())
+
+          script = next(
+              s["run"]
+              for s in data["jobs"]["build"]["steps"]
+              if "run" in s
+          )
+
+          marker = "gradle -I fix.gradle assembleDebug"
+          pos = script.rfind(marker)
+          assert pos >= 0
+
+          Path("prepare-v26.sh").write_text(script[:pos])
+          PY
+
+          bash -e prepare-v26.sh
+
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import wave
+          import math
+          import struct
+
+          raw = Path("app/src/main/res/raw")
+          raw.mkdir(parents=True, exist_ok=True)
+
+          rate = 44100
+          duration = 3
+          phase = 0.0
+          audio = bytearray()
+
+          for i in range(rate * duration):
+              t = i / rate
+              freq = 950 + 450 * math.sin(
+                  2 * math.pi * 2.5 * t
+              )
+              phase += 2 * math.pi * freq / rate
+
+              sample = int(
+                  29000 * math.sin(phase)
+              )
+
+              audio.extend(
+                  struct.pack("<h", sample)
+              )
+
+          with wave.open(
+              str(raw / "sirene_aceite.wav"), "wb"
+          ) as w:
+              w.setnchannels(1)
+              w.setsampwidth(2)
+              w.setframerate(rate)
+              w.writeframes(audio)
+
+          service = Path(
+              "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          s = service.read_text()
+
+          marker = 'private fun report(s: String) {'
+
+          assert s.count(marker) == 1
+
+          s = s.replace(
+              marker,
+              '''
+              private var sirenPlayer:
+                  android.media.MediaPlayer? = null
+
+              private fun playSiren() {
+                  try {
+                      sirenPlayer?.release()
+                      sirenPlayer = null
+
+                      val afd = resources.openRawResourceFd(
+                          R.raw.sirene_aceite
+                      )
+
+                      val player = android.media.MediaPlayer()
+
+                      player.setAudioAttributes(
+                          android.media.AudioAttributes.Builder()
+                              .setUsage(
+                                  android.media.AudioAttributes.USAGE_ALARM
+                              )
+                              .setContentType(
+                                  android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION
+                              )
+                              .build()
+                      )
+
+                      afd.use {
+                          player.setDataSource(
+                              it.fileDescriptor,
+                              it.startOffset,
+                              it.length
+                          )
+                      }
+
+                      player.setVolume(1.0f, 1.0f)
+
+                      player.setOnCompletionListener {
+                          if (sirenPlayer === it) {
+                              sirenPlayer = null
+                          }
+                          it.release()
+                      }
+
+                      sirenPlayer = player
+                      player.prepare()
+                      player.start()
+
+                  } catch (e: Exception) {
+                      sirenPlayer?.release()
+                      sirenPlayer = null
+                  }
+              }
+
+              private fun report(s: String) {
+              ''',
+              1
+          )
+
+          marker = 'report("Confirmacao enviada: R$ $fare")'
+
+          assert s.count(marker) == 1, (
+              "Ponto de confirmacao nao localizado"
+          )
+
+          s = s.replace(
+              marker,
+              marker + "\n                  playSiren()",
+              1
+          )
+
+          assert "blocked_values" in s
+          assert "registerAttempt(key)" in s
+          assert "!attempted(t)" in s
+          assert "reservedValue" in s
+          assert "!pending" in s
+          assert "now - lastClick > 200" in s
+
+          service.write_text(s)
+
+          print("Nitro R21 V26")
+          print("Sirene de 3 segundos adicionada")
+          print("Audio de alarme")
+          print("Protecoes da V25 preservadas")
+          PY
+
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitro-R21-V26
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
