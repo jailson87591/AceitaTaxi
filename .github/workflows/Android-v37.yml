@@ -1,0 +1,135 @@
+name: Build Nitro R21 V35 EXTREME
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Recuperar base V34
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v34.yml")
+          assert p.exists(), "V34 nao encontrada"
+
+          data = yaml.safe_load(p.read_text())
+
+          scripts = [
+              step["run"]
+              for step in data["jobs"]["build"]["steps"]
+              if "run" in step
+          ]
+
+          assert len(scripts) >= 3
+
+          for i, script in enumerate(scripts[:2]):
+              Path(f"prepare-v35-{i}.sh").write_text(
+                  script + "\n"
+              )
+          PY
+
+          bash -e prepare-v35-0.sh
+          bash -e prepare-v35-1.sh
+
+      - name: Otimizar Nitro V35 EXTREME
+        run: |
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path(
+              "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          s = p.read_text()
+
+          # Limitar buscas de valores
+          pattern = (
+              r'regex\.findAll\(([^()\n]+)\)'
+              r'\.count\(\)\s*==\s*1'
+          )
+
+          s, total = re.subn(
+              pattern,
+              lambda m:
+                  "regex.findAll(" + m.group(1) +
+                  ").take(2).count() == 1",
+              s
+          )
+
+          assert total > 0, "Buscas nao encontradas"
+
+          # Preservar protecoes existentes
+          protections = [
+              "blocked_values",
+              "registerAttempt(key)",
+              "!attempted(t)",
+              "reservedValue",
+              "!pending",
+              "now - lastClick > 0",
+              "tocarSireneNitro()"
+          ]
+
+          for protection in protections:
+              assert protection in s, (
+                  "Protecao ausente: " + protection
+              )
+
+          p.write_text(s)
+
+          audio = Path(
+              "app/src/main/res/raw/sirene_aceite.wav"
+          )
+
+          assert audio.exists(), "Sirene ausente"
+
+          print("==============================")
+          print("NITRO R21 V35 EXTREME")
+          print("Buscas otimizadas:", total)
+          print("Intervalo configurado: 0 ms")
+          print("Sirene preservada")
+          print("Historico preservado")
+          print("Filtros preservados")
+          print("Protecoes verificadas")
+          print("==============================")
+
+          # Exibir registro para analise futura
+          lines = s.splitlines()
+
+          for i, line in enumerate(lines):
+              if "private fun registerAttempt(" in line:
+                  print("=== REGISTRO DE TENTATIVA ===")
+                  for j in range(i, min(i + 20, len(lines))):
+                      print(f"{j+1}: {lines[j]}")
+          PY
+
+      - name: Compilar APK V35 EXTREME
+        run: |
+          cd appsrc
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitro-R21-V35-EXTREME
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
