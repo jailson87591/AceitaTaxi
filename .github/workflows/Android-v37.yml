@@ -19,58 +19,34 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Recuperar base completa V34
+      - name: Recuperar base original V30
         run: |
           python3 -m pip install PyYAML
 
           python3 - <<'PY'
           from pathlib import Path
           import yaml
-          import re
 
-          p = Path(".github/workflows/Android-v34.yml")
-          assert p.exists(), "V34 nao encontrada"
-
+          p = Path(".github/workflows/Android-v30.yml")
           data = yaml.safe_load(p.read_text())
-          steps = data["jobs"]["build"]["steps"]
 
-          scripts = []
+          scripts = [
+              step["run"]
+              for step in data["jobs"]["extract"]["steps"]
+              if "run" in step
+          ]
 
-          for step in steps:
-              if "run" not in step:
-                  continue
-
-              script = step["run"]
-
-              match = re.search(
-                  r"(?m)^\s*gradle\s+-I\s+fix\.gradle\s+assembleDebug\b",
-                  script
-              )
-
-              if match:
-                  before = script[:match.start()]
-                  if before.strip():
-                      scripts.append(before)
-                  break
-
-              scripts.append(script)
-
-          assert scripts, "Preparacao ausente"
+          assert scripts, "Base V30 ausente"
 
           Path("prepare-v35.sh").write_text(
-              "\n".join(
-                  "(\n" + script + "\n)"
-                  for script in scripts
-              ) + "\n"
+              "\n".join(scripts) + "\n"
           )
-
-          print("Etapas recuperadas:", len(scripts))
           PY
 
           bash -n prepare-v35.sh
           bash -e prepare-v35.sh
 
-      - name: Otimizar Nitro V35 EXTREME
+      - name: Otimizar velocidade V35
         run: |
           cd appsrc
 
@@ -83,16 +59,22 @@ jobs:
               "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
           )
 
-          assert p.exists(), "Servico ausente"
-
           s = p.read_text()
+
+          s, total = re.subn(
+              r'now\s*-\s*lastClick\s*>\s*\d+',
+              "now - lastClick > 0",
+              s
+          )
+
+          assert total == 1, "Intervalo inesperado"
 
           pattern = (
               r'regex\.findAll\(([^()\n]+)\)'
               r'\.count\(\)\s*==\s*1'
           )
 
-          s, total = re.subn(
+          s, optimized = re.subn(
               pattern,
               lambda m:
                   "regex.findAll(" + m.group(1) +
@@ -100,20 +82,24 @@ jobs:
               s
           )
 
-          assert total > 0, "Buscas nao encontradas"
+          assert optimized > 0
 
-          speed = r'now\s*-\s*lastClick\s*>\s*\d+'
+          protections = [
+              "blocked_values",
+              "registerAttempt(key)",
+              "!attempted(t)",
+              "reservedValue",
+              "!pending"
+          ]
 
-          s, changed = re.subn(
-              speed,
-              "now - lastClick > 0",
-              s
-          )
+          for protection in protections:
+              assert protection in s, (
+                  "Protecao ausente: " + protection
+              )
 
-          assert changed == 1, "Intervalo inesperado"
+          p.write_text(s)
 
           ns = "http://schemas.android.com/apk/res/android"
-
           ET.register_namespace("android", ns)
 
           config = Path(
@@ -133,56 +119,175 @@ jobs:
               xml_declaration=True
           )
 
-          protections = [
-              "blocked_values",
-              "registerAttempt(key)",
-              "!attempted(t)",
-              "reservedValue",
-              "!pending"
-          ]
+          print("Intervalo: 0 ms")
+          print("Notificacao: 0 ms")
+          print("Buscas otimizadas:", optimized)
+          print("Protecoes preservadas")
+          PY
 
-          for protection in protections:
-              assert protection in s, (
-                  "Protecao ausente: " + protection
-              )
+      - name: Criar sirene de 3 segundos
+        run: |
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import math
+          import wave
+          import struct
+          import re
 
           raw = Path("app/src/main/res/raw")
+          raw.mkdir(parents=True, exist_ok=True)
 
-          audio = [
-              f for f in raw.glob("*")
-              if f.suffix.lower() in [
-                  ".wav", ".mp3", ".ogg", ".m4a"
-              ]
-          ]
+          rate = 22050
+          phase = 0.0
+          audio = bytearray()
 
-          assert audio, "Audio da V34 nao recuperado"
+          for i in range(rate * 3):
+              t = i / rate
 
-          assert any(
-              f"R.raw.{f.stem}" in s
-              for f in audio
-          ), "Referencia de audio ausente"
+              freq = 1100 + 500 * math.sin(
+                  2 * math.pi * 2.5 * t
+              )
+
+              phase += 2 * math.pi * freq / rate
+
+              audio.extend(
+                  struct.pack(
+                      "<h",
+                      int(29000 * math.sin(phase))
+                  )
+              )
+
+          with wave.open(
+              str(raw / "sirene_aceite.wav"), "wb"
+          ) as w:
+              w.setnchannels(1)
+              w.setsampwidth(2)
+              w.setframerate(rate)
+              w.writeframes(audio)
+
+          p = Path(
+              "app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          s = p.read_text()
+
+          marker = "private fun report(s: String) {"
+
+          assert s.count(marker) == 1
+
+          siren = '''
+              private var nitroSirenPlayer:
+                  android.media.MediaPlayer? = null
+
+              private fun tocarSireneNitro() {
+                  android.os.Handler(
+                      android.os.Looper.getMainLooper()
+                  ).post {
+                      try {
+                          nitroSirenPlayer?.release()
+                          nitroSirenPlayer = null
+
+                          val player =
+                              android.media.MediaPlayer()
+
+                          nitroSirenPlayer = player
+
+                          player.setAudioAttributes(
+                              android.media.AudioAttributes.Builder()
+                                  .setUsage(
+                                      android.media.AudioAttributes.USAGE_ALARM
+                                  )
+                                  .setContentType(
+                                      android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION
+                                  )
+                                  .build()
+                          )
+
+                          resources.openRawResourceFd(
+                              R.raw.sirene_aceite
+                          ).use {
+                              player.setDataSource(
+                                  it.fileDescriptor,
+                                  it.startOffset,
+                                  it.length
+                              )
+                          }
+
+                          player.setVolume(1.0f, 1.0f)
+
+                          player.setOnPreparedListener {
+                              if (nitroSirenPlayer === it) {
+                                  it.start()
+                              }
+                          }
+
+                          player.setOnCompletionListener {
+                              if (nitroSirenPlayer === it) {
+                                  nitroSirenPlayer = null
+                              }
+                              it.release()
+                          }
+
+                          player.setOnErrorListener { mp, _, _ ->
+                              if (nitroSirenPlayer === mp) {
+                                  nitroSirenPlayer = null
+                              }
+                              mp.release()
+                              true
+                          }
+
+                          player.prepareAsync()
+
+                      } catch (e: Exception) {
+                          nitroSirenPlayer?.release()
+                          nitroSirenPlayer = null
+                          android.util.Log.e(
+                              "NitroSirene",
+                              "Erro de audio",
+                              e
+                          )
+                      }
+                  }
+              }
+
+          '''
+
+          s = s.replace(marker, siren + marker, 1)
+
+          pattern = (
+              r'val\s+sent\s*=\s*'
+              r'button\.performAction\s*\(\s*'
+              r'AccessibilityNodeInfo\.ACTION_CLICK\s*\)'
+          )
+
+          assert len(
+              list(re.finditer(pattern, s))
+          ) == 1, "Botao de aceite nao localizado"
+
+          s = re.sub(
+              pattern,
+              lambda m: m.group(0) +
+              "\n                    if (sent) {\n"
+              "                        tocarSireneNitro()\n"
+              "                    }\n",
+              s,
+              count=1
+          )
 
           p.write_text(s)
 
-          print("==============================")
-          print("NITRO R21 V35 EXTREME")
-          print("Buscas otimizadas:", total)
-          print("Intervalo configurado: 0 ms")
-          print("Notificacao: 0 ms")
-          print("Arquivos de audio:", audio)
-          print("Filtros preservados")
-          print("Protecoes verificadas")
-          print("==============================")
+          print("Sirene criada: 3 segundos")
+          print("Reproducao assincrona")
+          print("Audio incorporado")
 
           lines = s.splitlines()
 
           for i, line in enumerate(lines):
               if "private fun registerAttempt(" in line:
-                  print("=== REGISTRO DE TENTATIVA ===")
-
-                  for j in range(
-                      i, min(i + 20, len(lines))
-                  ):
+                  print("=== ANALISE DO HISTORICO ===")
+                  for j in range(i, min(i + 20, len(lines))):
                       print(f"{j+1}: {lines[j]}")
           PY
 
