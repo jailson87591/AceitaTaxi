@@ -1,0 +1,88 @@
+name: Diagnostico Nitro V35 EXTREME
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Recuperar codigo
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v30.yml")
+          data = yaml.safe_load(p.read_text())
+
+          scripts = [
+              step["run"]
+              for step in data["jobs"]["extract"]["steps"]
+              if "run" in step
+          ]
+
+          assert scripts
+
+          Path("prepare-v35.sh").write_text(
+              "\n".join(scripts) + "\n"
+          )
+          PY
+
+          bash -n prepare-v35.sh
+          bash -e prepare-v35.sh
+
+      - name: Analisar velocidade
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path(
+              "appsrc/app/src/main/java/br/com/aceitataxi/TaxiAccessibilityService.kt"
+          )
+
+          lines = p.read_text().splitlines()
+
+          terms = [
+              "postDelayed",
+              "sleep",
+              "delay",
+              "inspect",
+              "onAccessibilityEvent",
+              "lastClick",
+              "pendingAt",
+              "currentTimeMillis",
+              "elapsedRealtime",
+              "commit(",
+              "apply(",
+              "findAccessibility",
+              "rootInActiveWindow",
+              "performAction",
+              "getChild",
+              "Regex",
+              "registerAttempt"
+          ]
+
+          print("=== ANALISE DE VELOCIDADE ===")
+
+          for i, line in enumerate(lines):
+              if any(t.lower() in line.lower()
+                     for t in terms):
+                  print(f"{i + 1}: {line}")
+
+          print("=== FIM DA ANALISE ===")
+          PY
