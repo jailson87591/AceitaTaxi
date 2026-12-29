@@ -1,0 +1,320 @@
+name: Build Nitro R21 V36 TURBO EXTREME
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Preparar base original V30
+        run: |
+          python3 -m pip install PyYAML
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          p = Path(".github/workflows/Android-v30.yml")
+
+          assert p.exists(), "V30 nao encontrada"
+
+          data = yaml.safe_load(p.read_text())
+
+          scripts = [
+              step["run"]
+              for step in data["jobs"]["extract"]["steps"]
+              if "run" in step
+          ]
+
+          assert scripts, "Script original ausente"
+
+          Path("prepare-v36.sh").write_text(
+              "\n".join(scripts) + "\n"
+          )
+          PY
+
+          bash -n prepare-v36.sh
+          bash -e prepare-v36.sh
+
+      - name: Otimizar V36 TURBO EXTREME
+        run: |
+          cd appsrc
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import math
+          import wave
+          import struct
+          import xml.etree.ElementTree as ET
+
+          root = Path("app/src/main")
+
+          service = root / (
+              "java/br/com/aceitataxi/"
+              "TaxiAccessibilityService.kt"
+          )
+
+          assert service.exists()
+
+          s = service.read_text()
+
+          # INTERVALO TURBO: 2 MS
+
+          pattern = r'now\s*-\s*lastClick\s*>\s*(\d+)'
+
+          matches = list(re.finditer(pattern, s))
+
+          assert len(matches) == 1, (
+              "Intervalo original nao encontrado"
+          )
+
+          old = int(matches[0].group(1))
+
+          s = re.sub(
+              pattern,
+              "now - lastClick > 2",
+              s,
+              count=1
+          )
+
+          # SIRENE ASSINCRONA
+
+          marker = "private var lastClick"
+
+          assert s.count(marker) == 1
+
+          audio = '''
+              private val sirenPlayingV36 =
+                  java.util.concurrent.atomic.AtomicBoolean(false)
+
+              private fun playSirenV36() {
+
+                  if(!sirenPlayingV36.compareAndSet(false,true)) {
+                      return
+                  }
+
+                  Thread {
+
+                      var player: android.media.MediaPlayer? = null
+
+                      try {
+
+                          val p = android.media.MediaPlayer.create(
+                              applicationContext,
+                              R.raw.nitro_siren_v36
+                          )
+
+                          player = p
+
+                          if(p != null) {
+                              p.isLooping = false
+                              p.start()
+
+                              Thread.sleep(2050)
+                          }
+
+                      } catch(e: Exception) {
+
+                          android.util.Log.w(
+                              "NitroV36",
+                              "Falha na sirene",
+                              e
+                          )
+
+                      } finally {
+
+                          try {
+                              player?.release()
+                          } catch(e: Exception) {
+                          }
+
+                          sirenPlayingV36.set(false)
+                      }
+
+                  }.start()
+              }
+
+          '''
+
+          s = s.replace(
+              marker,
+              audio + marker,
+              1
+          )
+
+          # TOCAR SOM APOS CLIQUE SIM
+
+          pattern = (
+              r'acceptStatus\s*=\s*if\s*'
+              r'\(\s*sent\s*\)\s*\{'
+          )
+
+          matches = list(re.finditer(pattern, s))
+
+          assert len(matches) == 1, (
+              "Resultado do aceite nao localizado"
+          )
+
+          s = re.sub(
+              pattern,
+              lambda m: (
+                  m.group(0) +
+                  "\n    playSirenV36()\n"
+              ),
+              s,
+              count=1
+          )
+
+          # OTIMIZAR BUSCA DO BOTAO SIM
+
+          pattern = (
+              r'val buttons\s*=\s*nodes\.filter'
+              r'(\s*\{[^{}]*\})'
+          )
+
+          matches = list(re.finditer(pattern, s))
+
+          if len(matches) == 1:
+
+              s = re.sub(
+                  pattern,
+                  lambda m: (
+                      "val buttons = nodes.asSequence().filter"
+                      + m.group(1)
+                      + ".take(2).toList()"
+                  ),
+                  s,
+                  count=1
+              )
+
+              print("Busca do botao SIM otimizada")
+
+          else:
+              print("Busca original preservada")
+
+          # VERIFICAR PROTECOES
+
+          protections = [
+              "blocked_values",
+              "registerAttempt(key)",
+              "!attempted(t)",
+              "reservedValue",
+              "!pending"
+          ]
+
+          for protection in protections:
+
+              assert protection in s, (
+                  "Protecao ausente: " + protection
+              )
+
+          assert s.count("button.performAction(") == 1
+
+          service.write_text(s)
+
+          # NOTIFICACAO SEM ATRASO
+
+          ns = "http://schemas.android.com/apk/res/android"
+
+          ET.register_namespace("android", ns)
+
+          config = root / (
+              "res/xml/accessibility_service_config.xml"
+          )
+
+          tree = ET.parse(config)
+
+          tree.getroot().set(
+              "{" + ns + "}notificationTimeout",
+              "0"
+          )
+
+          tree.write(
+              config,
+              encoding="utf-8",
+              xml_declaration=True
+          )
+
+          # GERAR SIRENE DE 2 SEGUNDOS
+
+          raw = root / "res/raw"
+
+          raw.mkdir(parents=True, exist_ok=True)
+
+          sound = raw / "nitro_siren_v36.wav"
+
+          rate = 22050
+          duration = 2
+          phase = 0.0
+
+          frames = bytearray()
+
+          for i in range(rate * duration):
+
+              t = i / rate
+
+              frequency = (
+                  950 +
+                  450 * math.sin(2 * math.pi * 2 * t)
+              )
+
+              phase += (
+                  2 * math.pi * frequency / rate
+              )
+
+              envelope = min(
+                  1.0,
+                  t / 0.015,
+                  (duration - t) / 0.015
+              )
+
+              sample = int(
+                  26000 * envelope * math.sin(phase)
+              )
+
+              frames.extend(
+                  struct.pack("<h", sample)
+              )
+
+          with wave.open(str(sound), "wb") as w:
+
+              w.setnchannels(1)
+              w.setsampwidth(2)
+              w.setframerate(rate)
+              w.writeframes(frames)
+
+          print("================================")
+          print("NITRO R21 V36 TURBO EXTREME")
+          print("Intervalo anterior:", old, "ms")
+          print("Novo intervalo: 2 ms")
+          print("Notificacao: 0 ms")
+          print("Sirene: 2000 ms")
+          print("Audio fora da thread principal")
+          print("Protecoes verificadas")
+          print("================================")
+          PY
+
+      - name: Compilar APK V36
+        run: |
+          cd appsrc
+          gradle -I fix.gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitro-R21-V36-TURBO-EXTREME
+          path: appsrc/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
